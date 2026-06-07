@@ -1,0 +1,10 @@
+{
+  "database": "desktop-companion-presence",
+  "module-path": "./spacetimedb",
+  "generate": [
+    {
+      "language": "typescript",
+      "out-dir": "./floating-companion/src/module_bindings"
+    }
+  ]
+}
