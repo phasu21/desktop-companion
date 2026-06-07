@@ -34,4 +34,10 @@ These are encoded in `lib.rs` — preserve them:
 
 **Before claiming done:** `cargo test` in `spacetimedb/` (pure helpers have unit tests), `cargo check`, and the frontend Vitest suite. Generated bindings are committed, so the app must build without a live `spacetime generate`.
 
-See [REFERENCE.md](REFERENCE.md) for CLI syntax, TS client (`DbConnection` builder, subscription query builder, row callbacks), and the complete 1.0→2.0 diff.
+## TypeScript client naming (verified against generated bindings)
+
+- **Tables stay snake_case:** `tables.current_room`, `ctx.db.current_room_member`. Not camelCased (docs mislead here).
+- **Reducers are camelCased + take ONE object arg:** `conn.reducers.updatePresence({ roomId: BigInt(id), patch })` — never positional.
+- **Row columns are camelCased; `u64`/`u32` → `bigint`.** Wrap with `BigInt(...)` outbound, `Number(...)` inbound.
+
+See [REFERENCE.md](REFERENCE.md) for CLI syntax, the full TS client example (`DbConnection` builder, `subscriptionBuilder().onApplied().onError().subscribe([...])`, row callbacks), and the complete 1.0→2.0 diff.

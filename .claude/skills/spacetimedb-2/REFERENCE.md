@@ -1,6 +1,8 @@
 # SpacetimeDB 2.0 Reference
 
-Companion to [SKILL.md](SKILL.md). All snippets are 2.0. Official docs: https://spacetimedb.com/docs/ · LLM index: https://spacetimedb.com/docs/llms.txt · Migration: https://spacetimedb.com/docs/upgrade/
+Companion to [SKILL.md](SKILL.md). This repo runs the 2.x line; generated bindings are from CLI **2.4.1** (see the header in `module_bindings/index.ts`). Official docs: https://spacetimedb.com/docs/ · LLM index: https://spacetimedb.com/docs/llms.txt · Migration: https://spacetimedb.com/docs/upgrade/
+
+> The TS snippets below are verified against this repo's actual generated bindings, not just the docs. Where the public docs differ (e.g. `tables.user` / positional reducer args), trust this file.
 
 ## 1.0 → 2.0 breaking changes (Rust module)
 
@@ -78,47 +80,54 @@ The only file that may import `module_bindings` is `floating-companion/src/multi
 ```typescript
 import { DbConnection, tables } from './module_bindings';
 
-const conn = DbConnection.builder()
+const builder = DbConnection.builder()
   .withUri('ws://localhost:3000')
   .withDatabaseName('desktop-companion-presence')
-  .withToken(localStorage.getItem('stdb_token') ?? undefined)
   .onConnect((ctx, identity, token) => {
-    localStorage.setItem('stdb_token', token);
+    localStorage.setItem('stdb_token', token);   // ctx is the connection
+    subscribe(ctx);
   })
-  .onConnectError((ctx, err) => { /* ... */ })
-  .onDisconnect((ctx, err) => { /* ... */ })
-  .build();
+  .onConnectError((ctx, err) => { /* stale-token? clear + rebuild */ })
+  .onDisconnect((ctx, err) => { /* schedule reconnect */ });
+const conn = token ? builder.withToken(token).build() : builder.build();
 
-// Subscriptions use the query builder, not raw SQL strings:
-conn.subscriptionBuilder().subscribe([
-  tables.room,
-  tables.presence,
-  tables.companionTransform,
-]);
+// Subscriptions use the query-builder table refs, not raw SQL strings.
+// Build off the connection ctx; chain onApplied/onError before subscribe([...]):
+function subscribe(ctx) {
+  ctx.subscriptionBuilder()
+    .onApplied(() => refreshFromCache(ctx))
+    .onError((_ctx, err) => { /* may be a non-fatal index warning */ })
+    .subscribe([tables.current_room, tables.current_room_member, tables.companion_transform]);
 
-// Row callbacks (onUpdate needs a primary key):
-conn.db.presence.onInsert((ctx, row) => { /* ... */ });
-conn.db.presence.onUpdate((ctx, oldRow, newRow) => { /* ... */ });
-conn.db.emoteEvent.onInsert((ctx, row) => { /* event-table broadcast */ });
+  // Row callbacks live on ctx.db.<snake_case_table>; onUpdate needs a PK:
+  ctx.db.presence.onInsert((c, row) => { /* row.roomId, row.isAfk ... */ });
+  ctx.db.presence.onUpdate((c, oldRow, newRow) => { /* ... */ });
+  ctx.db.emote_event.onInsert((c, row) => { /* event-table broadcast */ });
 
-// Read the client cache synchronously:
-for (const m of conn.db.currentRoomMember.iter()) { /* ... */ }
+  for (const m of ctx.db.current_room_member.iter()) { /* sync cache read */ }
+}
 
-// Call reducers (camelCased) + per-call status callback:
-conn.reducers.updatePresence(roomId, patch);
-conn.reducers.onUpdatePresence((ctx, ...args) => {
-  // ctx.event.status.tag is 'Committed' | 'Failed' | 'OutOfEnergy'
-});
+// Reducers are camelCased and take a SINGLE OBJECT arg. u64 -> bigint.
+conn.reducers.createRoom({ displayName, avatarColor });
+conn.reducers.updatePresence({ roomId: BigInt(roomId), patch });
+conn.reducers.updateCompanionTransform({ roomId: BigInt(roomId), posX, posY, scale });
+conn.reducers.sendEmote({ roomId: BigInt(roomId), emoteId, targetIdentity });
 ```
 
-Notes:
-- Reducer/table accessors are camelCased from the Rust `accessor` (`companion_transform` → `companionTransform`).
+Naming/typing rules confirmed against this repo's generated bindings:
+- **Table accessors stay snake_case** — `tables.current_room`, `ctx.db.current_room_member`, `ctx.db.companion_transform`. (The public docs' `tables.user` examples are misleading; tables are NOT camelCased.)
+- **Reducers are camelCased** from the Rust name (`update_presence` → `updatePresence`) and take **one object argument** keyed by camelCased params — not positional args.
+- **Row columns are camelCased** (`room_id` → `roomId`, `is_active` → `isActive`, `pos_x` → `posX`). Timestamps arrive as `{ microsSinceUnixEpoch: bigint }`.
+- `u64`/`u32` fields map to **`bigint`** at the boundary — wrap with `BigInt(...)` when calling reducers, `Number(...)` when reading into app types.
 - `ctx.event` discriminates cause: `.tag === 'Reducer'` for your own calls vs `'Transaction'` for others' (which carry no reducer detail in 2.0).
-- The WebSocket protocol is **v2**; an old (1.0) SDK will not connect to a 2.0 module.
+- WebSocket protocol is **v2**; a 1.0 SDK will not connect to a 2.x module.
 
 ## Gotcha index
 
 - `Invalid number of tables in subscription: 3` → an RLS filter or subscription touches 3 tables. Add a view table or re-scope (see RLS §1, §4, §5).
 - Build error about `.update()` on a unique index → only the PK accessor updates; delete+insert to change a PK.
 - TS client connects but receives no rows → missing/over-broad `#[client_visibility_filter]`, or subscribing before `onConnect` resolves.
+- `conn.reducers.foo is not a function` / wrong args → reducers are camelCased and take a single object (`foo({ roomId: BigInt(id) })`), not positional.
+- `conn.db.someTable is undefined` → tables are snake_case (`conn.db.current_room_member`), not camelCased.
+- `Cannot mix BigInt and other types` → a `u64`/`u32` column came back as `bigint`; `Number(...)` it before arithmetic, `BigInt(...)` it before sending.
 - Stale generated types after a schema change → rerun `spacetime generate` and commit.
