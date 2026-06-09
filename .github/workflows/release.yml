@@ -1,0 +1,100 @@
+name: Release
+
+# Builds the Tauri app for macOS (universal) and Windows, then attaches the
+# installers to a GitHub Release.
+#
+# Trigger: push a version tag, e.g.
+#   npm version patch        # bumps floating-companion/package.json (optional)
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# The release is created as a DRAFT so you can review/publish it manually.
+# Code signing is intentionally NOT configured yet — installers are unsigned
+# (users will see "unidentified developer" / SmartScreen warnings). See the
+# bottom of this file for how to add signing later.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch: {} # lets you run a build manually from the Actions tab
+
+# tauri-action needs write access to create the release and upload assets.
+permissions:
+  contents: write
+
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest # Apple Silicon runner; builds a universal binary
+            args: '--target universal-apple-darwin'
+          - platform: windows-latest
+            args: ''
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10 # matches the pnpm-lock.yaml lockfile format
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: floating-companion/pnpm-lock.yaml
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # macOS needs both arches so Tauri can produce a universal binary.
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./floating-companion/src-tauri -> target
+          key: ${{ matrix.platform }}
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+        working-directory: floating-companion
+
+      - name: Build and release Tauri app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: floating-companion
+          # On a tag push github.ref_name is the tag (e.g. v0.1.0); on a manual
+          # run it's the branch name (fine for a draft test build).
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Floating Companion ${{ github.ref_name }}'
+          releaseBody: 'Download the installer for your platform below. These builds are unsigned.'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+# ---------------------------------------------------------------------------
+# Adding code signing later (no workflow restructure needed):
+#
+# macOS notarization — add these to the "Build and release" step's `env:`
+# and store the values as repository secrets (Settings > Secrets > Actions):
+#   APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}            # base64 .p12
+#   APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+#   APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}  # "Developer ID Application: ..."
+#   APPLE_ID: ${{ secrets.APPLE_ID }}
+#   APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}                  # app-specific password
+#   APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+#
+# Windows code signing — configure a `bundle.windows.signCommand` (or use the
+# Azure Trusted Signing / certificate env vars) per the Tauri signing docs:
+#   https://tauri.app/distribute/sign/windows/
+# ---------------------------------------------------------------------------
